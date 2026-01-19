@@ -50,12 +50,25 @@ BASE_PARAMS = {
     'rho_t': 0.89,  # Water proton density (tissue)
     'rho_tp': 0.95,  # Water proton density (tissue + CSF)
     'R2s_p': 90.0,  # Relaxation rate (pial vein)
-    'R2s_t_scalar': 34.0,
-    'R2s_v_scalar': 80.0,
-    'R2s_d_scalar': 85.0,
-    'r0v': 228.0,
-    'r0d': 232.0,
-    'r0p': 236.0
+    'R2s_t_scalar': 34.0, # Relaxation rate (tissue)
+    'R2s_v_scalar': 80.0, # Relaxation rate (venules)
+    'R2s_d_scalar': 85.0, # Relaxation rate (ascending vein)
+    'r0v': 228.0, # Relaxation rate change (venules)
+    'r0d': 232.0, # Relaxation rate change (ascending vein)
+    'r0p': 236.0, # Relaxation rate change (pial vein)
+
+    # Sten pyramidal NVC parameters
+    'k_PLA': 1.0, # Rate of AA production from Ca2+
+    'k_COX': 2.0, # Vmax for AA -> PGE2 conversion
+    'Km_COX': 0.5, # Michaelis constant for COX saturation.
+    'k_PGE2': 1.0, # k_PGE2 (float): Rate of PGE2 transport/degradation
+    'sink_PGE2': 0.2, # sink_PGE2 (float): Elimination rate of PGE2 at the VSM
+    'ky_PGE2': 1.5, # ky_PGE2 (float): Gain coupling PGE2 concentration
+    'K_a': 10.0, # Arteriolar stiffness
+    'stiffness_scale': 1.0,  # Scaling factor for arteriolar stiffness
+    'k_vis_a': 2.0, # Viscoelastic time constant for the arteriole
+    'V_a0': 1.0, # Baseline arteriolar volume
+    'R_a0': 1.0 # Baseline arteriolar resistance
 }
 
 
@@ -242,6 +255,37 @@ class LayerParameters(Parameters):
 # ==============================================================================
 # JAX-FRIENDLY PARAMETER CLASSES
 # ==============================================================================
+class StenNVCParams(NamedTuple):
+    """
+    JAX-friendly parameters for the Sten pyramidal NVC module.
+
+    Attributes:
+        dt (float): Integration time step.
+        k_PLA (float): Rate of AA production from Ca2+
+        k_COX (float): Vmax for AA -> PGE2 conversion
+        Km_COX (float): Michaelis constant for COX saturation
+        k_PGE2 (float): Rate of PGE2 transport/degradation
+        sink_PGE2 (float): Elimination rate of PGE2 at the VSM
+        ky_PGE2 (float): Gain coupling PGE2 concentration
+        K_a (float): Arteriolar stiffness
+        stiffness_scale (float) : Scaling factor for arteriolar stiffness
+        k_vis_a (float): Viscoelastic time constant for the arteriole
+        V_a0 (float): Baseline arteriolar volume
+        R_a0 (float): Baseline arteriolar resistance
+    """
+    dt: float
+    k_PLA: float
+    k_COX: float
+    Km_COX: float
+    k_PGE2: float
+    sink_PGE2: float
+    ky_PGE2: float
+    K_a: float
+    stiffness_scale : float
+    k_vis_a: float
+    V_a0: float
+    R_a0: float
+
 class MicrovasculatureParams(NamedTuple):
     '''
     JAX-friendly NamedTuple for microvasculature (MV) parameters.
@@ -405,9 +449,10 @@ def create_mcbr_params(K: int, **kwargs):
         tuple: (neuro_params, mv_params, av_params, pv_params, global_params)
     """
     p_python = LayerParameters(K, **kwargs)
+    nvc_params = _extract_matching_params(p_python, StenNVCParams)
     mv_params = _extract_matching_params(p_python, MicrovasculatureParams)
     av_params = _extract_matching_params(p_python, AscendingVeinParams)
     pv_params = _extract_matching_params(p_python, PialVeinParams)
     global_params = _extract_matching_params(p_python, LBRGlobalParams)
 
-    return mv_params, av_params, pv_params, global_params
+    return nvc_params, mv_params, av_params, pv_params, global_params
