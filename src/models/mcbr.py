@@ -1,7 +1,7 @@
 import jax.numpy as jnp
 import jax
 from typing import Dict
-from mcbr_parameters import MicrovasculatureParams, AscendingVeinParams, PialVeinParams, LBRGlobalParams
+from mcbr_parameters import StenNVCParams, MicrovasculatureParams, AscendingVeinParams, PialVeinParams, LBRGlobalParams
 
 # ==============================================================================
 # HELPERS
@@ -16,6 +16,67 @@ def _calculate_flow_grubb(val_alpha, val_tau, vol, flow_in, params_v0, params_f0
 # ==============================================================================
 # INTEGRATING FUNCTIONS
 # ==============================================================================
+def step_sten_nvc(yk, inputs, params: StenNVCParams):
+    """
+    Time integration step for the Sten et al. Pyramidal NVC model.
+
+    Args:
+        yk (jnp.ndarray): Current state [4]: [AA, PGE2, PGE2_vsm, V_a]
+        inputs (dict):
+            - 'ca': Calcium signal (scalar or 1D array if generalized)
+            - 'stiffness_scale': (Optional) multiplier for K_a (e.g., DOI effect). Default 1.0.
+        params (StenNVCParams): Static parameters.
+
+    Returns:
+        tuple: (next_yk, outputs)
+            outputs includes flow driver 'f_a' to be used for mcBR.
+    """
+    AA = yk[0]
+    PGE2 = yk[1]
+    PGE2_vsm = yk[2]
+    V_a = yk[3]
+    u_Ca = jnp.maximum(0.0, inputs['ca']) # Ca2+ input
+    scale = inputs.get('stiffness_scale', 1.0) # accommodating DOI effects
+    current_Ka = params.K_a * scale
+
+    # --- Pyramidal -> PGE2 ---
+    rate_cox = params.k_COX * AA / (params.Km_COX + AA + 1e-9) # Michaelis-Menten kinetics for COX
+    dAA = params.k_PLA * u_Ca - rate_cox
+    dPGE2 = rate_cox - params.k_PGE2 * PGE2
+    dPGE2_vsm = params.k_PGE2 * PGE2 - params.sink_PGE2 * PGE2_vsm # signal arriving at smooth muscle
+
+    # --- Vasoactive drive ---
+    G = params.ky_PGE2 * PGE2_vsm # PGE2_vsm is 0
+
+    # --- Arteriolar volume dynamics ---
+    elastic_term = (current_Ka - (V_a / params.V_a0)) / (current_Ka - 1.0) # elastic recoil force (Barrett 2012)
+    damping = 0.5 * (V_a - params.V_a0)
+    dVa = (1.0 / params.k_vis_a) * (elastic_term + G - damping)
+
+    # --- Integration ---
+    next_AA = AA + params.dt * dAA
+    next_PGE2 = PGE2 + params.dt * dPGE2
+    next_PGE2_vsm = PGE2_vsm + params.dt * dPGE2_vsm
+    next_Va = V_a + params.dt * dVa
+    next_AA = jnp.maximum(next_AA, 0.0)
+    next_PGE2 = jnp.maximum(next_PGE2, 0.0)
+    next_PGE2_vsm = jnp.maximum(next_PGE2_vsm, 0.0)
+    next_Va = jnp.maximum(next_Va, 0.1) # Volume clamp
+    next_yk = jnp.stack([next_AA, next_PGE2, next_PGE2_vsm, next_Va])
+
+    # --- Flow driver ---
+    f_out = (next_Va / params.V_a0) ** 2
+
+    outputs = {
+        'f_a': f_out,
+        'G': G,
+        'V_a': next_Va,
+        'state': next_yk
+    }
+
+    return next_yk, outputs
+
+
 def step_microvasculature(yk, inputs, params: MicrovasculatureParams):
     """
     Time integration step for the microvascular component.
@@ -189,6 +250,43 @@ def step_pial_vein(yp, tau_p_state, inputs, params: PialVeinParams):
     outputs = {'f': f_p, 'state': jnp.exp(next_yp)}
 
     return next_yp, next_tau_p, outputs
+
+
+def integrate_sten_nvc(
+        ca_driver: jnp.ndarray,
+        params: StenNVCParams,
+        doi_scale: float = 1.0,
+        initial_state: jnp.ndarray = None
+) -> Dict[str, jnp.ndarray]:
+    """
+    Simulates the Sten NVC model to generate a blood flow driver.
+
+    Args:
+        ca_driver (jnp.ndarray): Calcium time series [T]
+        params (StenNVCParams): Parameters
+        doi_scale (float): Stiffness multiplier (1.0 = Control, >1.0 = DOI)
+        initial_state (jnp.ndarray): Optional initial state [4]
+
+    Returns:
+        Dict containing time-series for:
+        - 'f_a' : Flow driver
+        - 'G': Vasoactive drive
+        - 'V_a': Arteriolar volume
+        - 'state': Full state history
+    """
+    T_steps = ca_driver.shape[0]
+    if initial_state is None:
+        initial_state = jnp.array([0.0, 0.0, 0.0, params.V_a0]) # [AA, PGE2, PGE2_vsm, V_a]
+
+    def scan_body(carry, i):
+        yk = carry
+        u_ca = ca_driver[i]
+        inputs = {'ca': u_ca, 'stiffness_scale': doi_scale}
+        next_yk, out = step_sten_nvc(yk, inputs, params)
+        return next_yk, out
+
+    final_state, time_series = jax.lax.scan(scan_body, initial_state, jnp.arange(T_steps))
+    return time_series
 
 
 def integrate_wfoi_hemodynamics(
