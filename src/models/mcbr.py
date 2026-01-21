@@ -1,7 +1,7 @@
 import jax.numpy as jnp
 import jax
 from typing import Dict
-from mcbr_parameters import StenNVCParams, MicrovasculatureParams, AscendingVeinParams, PialVeinParams, LBRGlobalParams
+from .mcbr_parameters import StenNVCParams, MicrovasculatureParams, AscendingVeinParams, PialVeinParams, LBRGlobalParams
 
 # ==============================================================================
 # HELPERS
@@ -51,7 +51,7 @@ def step_sten_nvc(yk, inputs, params: StenNVCParams):
     # --- Arteriolar volume dynamics ---
     elastic_term = (current_Ka - (V_a / params.V_a0)) / (current_Ka - 1.0) # elastic recoil force (Barrett 2012)
     damping = 0.5 * (V_a - params.V_a0)
-    dVa = (1.0 / params.k_vis_a) * (elastic_term + G - damping)
+    dVa = (1.0 / params.k_vis_a) * (elastic_term + G - damping - 1.0)
 
     # --- Integration ---
     next_AA = AA + params.dt * dAA
